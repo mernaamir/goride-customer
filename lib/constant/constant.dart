@@ -24,6 +24,7 @@ import 'package:customer/model/language_terms_condition.dart';
 import 'package:customer/model/language_title.dart';
 import 'package:customer/model/map_model.dart';
 import 'package:customer/model/tax_model.dart';
+import 'package:customer/services/google_maps_web_service.dart';
 import 'package:customer/themes/app_colors.dart';
 import 'package:customer/utils/Preferences.dart';
 import 'package:customer/utils/url_launcher_utils.dart';
@@ -310,18 +311,18 @@ class Constant {
     LatLng departureLatLong,
     LatLng destinationLatLong,
   ) async {
-    String url = 'https://maps.googleapis.com/maps/api/distancematrix/json';
-    http.Response restaurantToCustomerTime = await http.get(
-      Uri.parse(
-        '$url?units=metric&origins=${departureLatLong.latitude},'
-        '${departureLatLong.longitude}&destinations=${destinationLatLong.latitude},${destinationLatLong.longitude}&key=${Constant.mapAPIKey}',
-      ),
+    final body = await GoogleMapsWebService.instance.distanceMatrix(
+      originLatitude: departureLatLong.latitude,
+      originLongitude: departureLatLong.longitude,
+      destinationLatitude: destinationLatLong.latitude,
+      destinationLongitude: destinationLatLong.longitude,
     );
-
-    log(restaurantToCustomerTime.body.toString());
-    MapModel mapModel = MapModel.fromJson(
-      jsonDecode(restaurantToCustomerTime.body),
-    );
+    if (body == null) {
+      ShowToastDialog.showToast(
+          "Could not calculate distance. Please try again.".tr);
+      return null;
+    }
+    MapModel mapModel = MapModel.fromJson(body);
 
     if (mapModel.status == 'OK' &&
         mapModel.rows!.first.elements!.first.status == "OK") {

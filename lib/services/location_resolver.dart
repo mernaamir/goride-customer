@@ -1,13 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer';
 
 import 'package:customer/constant/constant.dart';
 import 'package:customer/model/place_picker_model.dart';
+import 'package:customer/services/google_maps_web_service.dart';
 import 'package:customer/utils/address_formatter.dart';
 import 'package:geocoding/geocoding.dart' as native;
 import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
 import 'package:osm_nominatim/osm_nominatim.dart';
 
 /// A pickup/drop-off point resolved to text a driver can act on.
@@ -224,6 +223,9 @@ class LocationResolver {
   static final Map<String, ResolvedAddress> _cache = {};
   static const int _cacheLimit = 60;
 
+  // Concurrent lookups of the same bucket share one set of requests.
+  static final Map<String, Future<ResolvedAddress>> _inFlight = {};
+
   /// Resolves coordinates to a two-line address, trying (in order) the Google
   /// Geocoding + Places pair, the platform geocoder, Nominatim, and finally
   /// the coordinates themselves — so this never returns nothing.
@@ -236,10 +238,28 @@ class LocationResolver {
         '${latitude.toStringAsFixed(4)},${longitude.toStringAsFixed(4)}:$language';
     final cached = _cache[key];
     if (cached != null) return cached;
+    final pending = _inFlight[key];
+    if (pending != null) return pending;
 
+    final lookup = _resolveUncached(latitude, longitude, language, key);
+    _inFlight[key] = lookup;
+    try {
+      return await lookup;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  static Future<ResolvedAddress> _resolveUncached(
+    double latitude,
+    double longitude,
+    String language,
+    String key,
+  ) async {
     ResolvedAddress result = ResolvedAddress.empty;
 
-    if (Constant.mapAPIKey.isNotEmpty && Constant.selectedMapType != 'osm') {
+    if (Constant.selectedMapType != 'osm' &&
+        GoogleMapsWebService.instance.isAvailable) {
       result = await _googleResolve(latitude, longitude, language);
     }
     if (result.isEmpty) {
@@ -305,13 +325,9 @@ class LocationResolver {
   static Future<_GeoResult?> _geocode(
       double lat, double lng, String language) async {
     try {
-      final uri = Uri.parse(
-          'https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lng'
-          '&key=${Constant.mapAPIKey}&language=$language');
-      final res = await http.get(uri).timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return null;
-      final body = json.decode(res.body);
-      if (body['status'] != 'OK') return null;
+      final body = await GoogleMapsWebService.instance
+          .reverseGeocode(latitude: lat, longitude: lng, language: language);
+      if (body == null || body['status'] != 'OK') return null;
       final list = (body['results'] as List?) ?? const [];
       if (list.isEmpty) return null;
 
@@ -361,13 +377,12 @@ class LocationResolver {
   static Future<String?> _nearbyVenueName(
       double lat, double lng, String language) async {
     try {
-      final uri = Uri.parse(
-          'https://maps.googleapis.com/maps/api/place/nearbysearch/json'
-          '?location=$lat,$lng&radius=50&key=${Constant.mapAPIKey}'
-          '&language=$language');
-      final res = await http.get(uri).timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return null;
-      final body = json.decode(res.body);
+      // Legacy Nearby Search cannot restrict fields: each call bills Nearby
+      // Search plus the Basic, Contact and Atmosphere data SKUs. It runs only
+      // when a resolution misses the cache.
+      final body = await GoogleMapsWebService.instance.nearbyPlaces(
+          latitude: lat, longitude: lng, radiusMeters: 50, language: language);
+      if (body == null) return null;
       final places = (body['results'] as List?) ?? const [];
       const geoTypes = {
         'country',

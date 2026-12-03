@@ -23,11 +23,23 @@ class _AdminChatScreenState extends State<AdminChatScreen> {
   final ScrollController _scrollController = ScrollController();
   String? userId;
   UserModel? userModel;
+  Stream<QuerySnapshot>? _threadStream;
+  int _resetForMessageCount = -1;
 
   @override
   void initState() {
     super.initState();
     userId = FireStoreUtils.getCurrentUid();
+    if (userId != null && userId!.isNotEmpty) {
+      // Created once: building it inside build() re-subscribed (and re-read
+      // the whole thread) on every rebuild.
+      _threadStream = FireStoreUtils.fireStore
+          .collection(CollectionName.clientAdminChat)
+          .doc(userId)
+          .collection("thread")
+          .orderBy('createdAt', descending: false)
+          .snapshots();
+    }
     _loadUserInfo();
     _resetUnreadCount();
   }
@@ -64,12 +76,7 @@ class _AdminChatScreenState extends State<AdminChatScreen> {
       children: [
         Expanded(
           child: StreamBuilder<QuerySnapshot>(
-            stream: FireStoreUtils.fireStore
-                .collection(CollectionName.clientAdminChat)
-                .doc(userId)
-                .collection("thread")
-                .orderBy('createdAt', descending: false)
-                .snapshots(),
+            stream: _threadStream,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return Center(child: Constant.loader());
@@ -92,7 +99,12 @@ class _AdminChatScreenState extends State<AdminChatScreen> {
                 );
               }
 
-              _resetUnreadCount();
+              // Reset only when new messages arrived, not on every rebuild.
+              final int messageCount = snapshot.data!.docs.length;
+              if (messageCount != _resetForMessageCount) {
+                _resetForMessageCount = messageCount;
+                _resetUnreadCount();
+              }
 
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (_scrollController.hasClients) {

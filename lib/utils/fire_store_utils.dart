@@ -149,25 +149,24 @@ class FireStoreUtils {
   }
 
   getSettings() async {
+    // Seed from the last key read from settings so Places/Directions keep
+    // working when the read below fails on a flaky cold start. An empty
+    // googleMapKey in settings is honoured (it disables the direct path).
+    Constant.mapAPIKey = Preferences.getString(Preferences.mapApiKeyCacheKey);
     await _getCachedSettingsDoc("globalKey", maxAge: const Duration(hours: 24))
         .then((value) {
-      if (value.exists) {
-        String key = value.data()!["googleMapKey"] ?? '';
-        if (key.isNotEmpty) {
-          Constant.mapAPIKey = key;
-          log('✅ Google Map API Key loaded from Firestore');
-        } else {
-          // Fallback: use the key from AndroidManifest.xml
-          Constant.mapAPIKey = 'AIzaSyAb3p2UEDZuLOPokFUTwpHEkpORrayXig0';
-          log('⚠️ googleMapKey is empty in Firestore, using fallback key');
-        }
-      } else {
-        Constant.mapAPIKey = 'AIzaSyAb3p2UEDZuLOPokFUTwpHEkpORrayXig0';
-        log('⚠️ settings/globalKey document does not exist, using fallback key');
+      if (!value.exists) {
+        log('⚠️ settings/globalKey document does not exist');
+        return;
       }
+      final String key = (value.data()?["googleMapKey"] ?? '').toString();
+      Constant.mapAPIKey = key;
+      Preferences.setString(Preferences.mapApiKeyCacheKey, key);
+      log(key.isNotEmpty
+          ? '✅ Google Map API Key loaded from Firestore'
+          : '⚠️ googleMapKey is empty in Firestore');
     }).catchError((e) {
-      Constant.mapAPIKey = 'AIzaSyAb3p2UEDZuLOPokFUTwpHEkpORrayXig0';
-      log('❌ Error loading globalKey: $e, using fallback key');
+      log('❌ Error loading globalKey: $e, using last cached key');
     });
 
     await _getCachedSettingsDoc("notification_setting",

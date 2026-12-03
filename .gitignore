@@ -68,3 +68,6 @@ build/
 android/app/.cxx/
 android/.gradle/
 .gradle/
+
+# Google Maps platform keys (see GORIDE_GOOGLE_API_KEY_ROTATION.md)
+ios/Flutter/MapsKeys.xcconfig

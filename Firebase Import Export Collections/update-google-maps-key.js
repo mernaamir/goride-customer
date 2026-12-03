@@ -15,7 +15,11 @@ db.settings({
 
 async function updateGoogleMapsKey() {
   try {
-    const newApiKey = 'AIzaSyAb3p2UEDZuLOPokFUTwpHEkpORrayXig0';
+    const newApiKey = (process.env.GORIDE_MAPS_SETTINGS_KEY || '').trim();
+    if (!newApiKey) {
+      console.error('Set GORIDE_MAPS_SETTINGS_KEY to the key the apps should read from settings.');
+      process.exit(1);
+    }
     
     console.log('📝 Updating Google Maps API Key in Firestore...');
     
@@ -44,7 +48,6 @@ async function updateGoogleMapsKey() {
     }
     
     console.log('\n🎉 Google Maps API Key updated successfully!');
-    console.log('New API Key:', newApiKey);
     
     process.exit(0);
   } catch (error) {

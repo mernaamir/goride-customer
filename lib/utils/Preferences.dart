@@ -13,6 +13,7 @@ class Preferences {
   static const fcmTopicSubscribedKey = "topicSubscribed_goRide_customer";
   static const lastSyncedFcmTokenKey = "lastSyncedFcmToken_customer";
   static const firestoreSetupVersionKey = "firestoreSetupVersion";
+  static const mapApiKeyCacheKey = "mapApiKeyCacheKey";
 
   static late SharedPreferences pref;
 

@@ -8,6 +8,8 @@ import 'package:customer/constant/show_toast_dialog.dart';
 import 'package:customer/model/driver_user_model.dart';
 import 'package:customer/model/intercity_order_model.dart';
 import 'package:customer/model/order_model.dart';
+import 'package:customer/services/google_maps_web_service.dart';
+import 'package:customer/services/route_refresh_policy.dart';
 import 'package:customer/themes/app_colors.dart';
 import 'package:customer/utils/fire_store_utils.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +26,7 @@ class LiveTrackingController extends GetxController {
   String _activeDriverId = '';
   bool _isControllerClosed = false;
   bool _hasNavigatedAway = false;
+  final RouteRefreshPolicy _routePolicy = RouteRefreshPolicy();
 
   void setMapController(GoogleMapController controller) {
     if (_isControllerClosed) {
@@ -243,11 +246,7 @@ class LiveTrackingController extends GetxController {
     }
 
     if (Constant.selectedMapType != 'osm') {
-      getPolyline(
-          sourceLatitude: driverLat,
-          sourceLongitude: driverLng,
-          destinationLatitude: targetLat,
-          destinationLongitude: targetLng);
+      _updateGoogleTracking(driverLat, driverLng, targetLat, targetLng);
       return;
     }
 
@@ -300,11 +299,7 @@ class LiveTrackingController extends GetxController {
     }
 
     if (Constant.selectedMapType != 'osm') {
-      getPolyline(
-          sourceLatitude: driverLat,
-          sourceLongitude: driverLng,
-          destinationLatitude: targetLat,
-          destinationLongitude: targetLng);
+      _updateGoogleTracking(driverLat, driverLng, targetLat, targetLng);
       return;
     }
 
@@ -349,84 +344,104 @@ class LiveTrackingController extends GetxController {
   BitmapDescriptor? destinationIcon;
   BitmapDescriptor? driverIcon;
 
+  /// Markers move on every driver fix; the Directions request is rate-limited
+  /// by [_routePolicy] so a trip costs a handful of routes, not one per fix.
+  void _updateGoogleTracking(
+      double driverLat, double driverLng, double targetLat, double targetLng) {
+    _updateTrackingMarkers();
+    if (_routePolicy.shouldRequest(
+        originLat: driverLat,
+        originLng: driverLng,
+        targetLat: targetLat,
+        targetLng: targetLng)) {
+      getPolyline(
+          sourceLatitude: driverLat,
+          sourceLongitude: driverLng,
+          destinationLatitude: targetLat,
+          destinationLongitude: targetLng);
+    }
+  }
+
+  void _updateTrackingMarkers() {
+    final pickupIcon = departureIcon;
+    final dropoffIcon = destinationIcon;
+    final carIcon = driverIcon;
+    if (_isControllerClosed ||
+        pickupIcon == null ||
+        dropoffIcon == null ||
+        carIcon == null) {
+      return;
+    }
+    final bool isCity = type.value == "orderModel";
+    final source = isCity
+        ? orderModel.value.sourceLocationLAtLng
+        : intercityOrderModel.value.sourceLocationLAtLng;
+    final destination = isCity
+        ? orderModel.value.destinationLocationLAtLng
+        : intercityOrderModel.value.destinationLocationLAtLng;
+    final driverLocation = driverUserModel.value.location;
+
+    if (source?.latitude != null && source?.longitude != null) {
+      addMarker(
+          latitude: source!.latitude,
+          longitude: source.longitude,
+          id: "Departure",
+          descriptor: pickupIcon,
+          rotation: 0.0);
+    }
+    if (destination?.latitude != null && destination?.longitude != null) {
+      addMarker(
+          latitude: destination!.latitude,
+          longitude: destination.longitude,
+          id: "Destination",
+          descriptor: dropoffIcon,
+          rotation: 0.0);
+    }
+    if (driverLocation?.latitude != null && driverLocation?.longitude != null) {
+      addMarker(
+          latitude: driverLocation!.latitude,
+          longitude: driverLocation.longitude,
+          id: "Driver",
+          descriptor: carIcon,
+          rotation: driverUserModel.value.rotation);
+    }
+  }
+
   void getPolyline(
       {required double? sourceLatitude,
       required double? sourceLongitude,
       required double? destinationLatitude,
       required double? destinationLongitude}) async {
-    if (sourceLatitude != null &&
-        sourceLongitude != null &&
-        destinationLatitude != null &&
-        destinationLongitude != null) {
-      List<LatLng> polylineCoordinates = [];
-      PolylineRequest polylineRequest = PolylineRequest(
-        origin: PointLatLng(sourceLatitude, sourceLongitude),
-        destination: PointLatLng(destinationLatitude, destinationLongitude),
-        mode: TravelMode.driving,
-      );
+    if (sourceLatitude == null ||
+        sourceLongitude == null ||
+        destinationLatitude == null ||
+        destinationLongitude == null) {
+      return;
+    }
+    _routePolicy.markRequested(
+        originLat: sourceLatitude,
+        originLng: sourceLongitude,
+        targetLat: destinationLatitude,
+        targetLng: destinationLongitude);
+    final encoded =
+        await GoogleMapsWebService.instance.directionsOverviewPolyline(
+      originLatitude: sourceLatitude,
+      originLongitude: sourceLongitude,
+      destinationLatitude: destinationLatitude,
+      destinationLongitude: destinationLongitude,
+    );
+    final points = encoded == null
+        ? const <PointLatLng>[]
+        : polylinePoints.decodePolyline(encoded);
+    _routePolicy.markCompleted(success: points.isNotEmpty);
+    if (_isControllerClosed) return;
 
-      PolylineResult result = await polylinePoints.getRouteBetweenCoordinates(
-        request: polylineRequest,
-        googleApiKey: Constant.mapAPIKey,
-      );
-      if (result.points.isNotEmpty) {
-        for (var point in result.points) {
-          polylineCoordinates.add(LatLng(point.latitude, point.longitude));
-        }
-      } else {
-        log(result.errorMessage.toString());
-      }
-
-      if (type.value == "orderModel") {
-        addMarker(
-            latitude: orderModel.value.sourceLocationLAtLng!.latitude,
-            longitude: orderModel.value.sourceLocationLAtLng!.longitude,
-            id: "Departure",
-            descriptor: departureIcon!,
-            rotation: 0.0);
-        addMarker(
-            latitude: orderModel.value.destinationLocationLAtLng!.latitude,
-            longitude: orderModel.value.destinationLocationLAtLng!.longitude,
-            id: "Destination",
-            descriptor: destinationIcon!,
-            rotation: 0.0);
-        addMarker(
-            latitude: driverUserModel.value.location!.latitude,
-            longitude: driverUserModel.value.location!.longitude,
-            id: "Driver",
-            descriptor: driverIcon!,
-            rotation: driverUserModel.value.rotation);
-
-        if (polylineCoordinates.isNotEmpty) {
-          _addPolyLine(polylineCoordinates);
-        }
-      } else {
-        addMarker(
-            latitude: intercityOrderModel.value.sourceLocationLAtLng!.latitude,
-            longitude:
-                intercityOrderModel.value.sourceLocationLAtLng!.longitude,
-            id: "Departure",
-            descriptor: departureIcon!,
-            rotation: 0.0);
-        addMarker(
-            latitude:
-                intercityOrderModel.value.destinationLocationLAtLng!.latitude,
-            longitude:
-                intercityOrderModel.value.destinationLocationLAtLng!.longitude,
-            id: "Destination",
-            descriptor: destinationIcon!,
-            rotation: 0.0);
-        addMarker(
-            latitude: driverUserModel.value.location!.latitude,
-            longitude: driverUserModel.value.location!.longitude,
-            id: "Driver",
-            descriptor: driverIcon!,
-            rotation: driverUserModel.value.rotation);
-
-        if (polylineCoordinates.isNotEmpty) {
-          _addPolyLine(polylineCoordinates);
-        }
-      }
+    _updateTrackingMarkers();
+    if (points.isNotEmpty) {
+      _addPolyLine(
+          points.map((p) => LatLng(p.latitude, p.longitude)).toList());
+    } else {
+      log('Directions route unavailable');
     }
   }
 

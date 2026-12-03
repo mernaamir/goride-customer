@@ -176,6 +176,7 @@
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
 				BBC0C2CE69BB8513179FC9A8 /* [CP] Check Pods Manifest.lock */,
+				365221D98B7D4646875FAD6F /* Check Google Maps API key */,
 				9740EEB61CF901F6004384FC /* Run Script */,
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
@@ -257,6 +258,21 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		365221D98B7D4646875FAD6F /* Check Google Maps API key */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Check Google Maps API key";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"${CONFIGURATION}\" = \"Release\" ] && [ -z \"${GOOGLE_MAPS_API_KEY}\" ]; then\n  echo \"error: GOOGLE_MAPS_API_KEY is not set. Copy ios/Flutter/MapsKeys.xcconfig.example to ios/Flutter/MapsKeys.xcconfig and add this app's iOS Maps key.\"\n  exit 1\nfi\n";
+		};
 		374165D621E2BC85B35CBECF /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;

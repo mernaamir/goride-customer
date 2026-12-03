@@ -25,6 +25,24 @@ if (flutterVersionName == null) {
     flutterVersionName = '1.0'
 }
 
+// Maps SDK for Android key for this app (restricted to this package + signing
+// certificates in Google Cloud). Never committed: set
+// GORIDE_MAPS_ANDROID_API_KEY in android/local.properties, as a Gradle
+// property, or as an environment variable. Release builds fail without it.
+def mapsAndroidApiKey = (localProperties.getProperty('GORIDE_MAPS_ANDROID_API_KEY')
+        ?: project.findProperty('GORIDE_MAPS_ANDROID_API_KEY')
+        ?: System.getenv('GORIDE_MAPS_ANDROID_API_KEY')
+        ?: '').toString().trim()
+
+gradle.taskGraph.whenReady { graph ->
+    def buildsRelease = graph.allTasks.any { task ->
+        task.project == project && task.name.toLowerCase().contains('release')
+    }
+    if (buildsRelease && mapsAndroidApiKey.isEmpty()) {
+        throw new GradleException('GORIDE_MAPS_ANDROID_API_KEY is not set. Add it to android/local.properties or the build environment (see GORIDE_GOOGLE_API_KEY_ROTATION.md).')
+    }
+}
+
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file('key.properties')
 if (keystorePropertiesFile.exists()) {
@@ -57,6 +75,7 @@ android {
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
         multiDexEnabled true
+        manifestPlaceholders += [mapsApiKey: mapsAndroidApiKey]
     }
 
     signingConfigs {

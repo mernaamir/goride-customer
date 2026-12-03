@@ -6,15 +6,38 @@ import 'package:customer/utils/fire_store_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-class DriverView extends StatelessWidget {
+class DriverView extends StatefulWidget {
   final String? driverId;
 
   const DriverView({super.key, this.driverId});
 
   @override
+  State<DriverView> createState() => _DriverViewState();
+}
+
+class _DriverViewState extends State<DriverView> {
+  // Fetched once per driver: a future created in build() re-read the driver
+  // document on every rebuild of the order lists that host this card.
+  late Future<DriverUserModel?> _driverFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _driverFuture = FireStoreUtils.getDriver(widget.driverId.toString());
+  }
+
+  @override
+  void didUpdateWidget(covariant DriverView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.driverId != widget.driverId) {
+      _driverFuture = FireStoreUtils.getDriver(widget.driverId.toString());
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<DriverUserModel?>(
-        future: FireStoreUtils.getDriver(driverId.toString()),
+        future: _driverFuture,
         builder: (context, snapshot) {
           switch (snapshot.connectionState) {
             case ConnectionState.waiting:

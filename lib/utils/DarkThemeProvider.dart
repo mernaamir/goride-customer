@@ -7,9 +7,14 @@ class DarkThemeProvider with ChangeNotifier {
 
   int get darkTheme => _darkTheme;
 
+  // The theme is fixed to Light. Notifying on every call (main.dart calls this
+  // on each app lifecycle change) rebuilt every screen in the stack and re-ran
+  // the Firestore reads created inside their build methods.
   set darkTheme(int value) {
-    _darkTheme = 1; // Always Light mode
-    darkThemePreference.setDarkTheme(1);
+    const int lightMode = 1;
+    if (_darkTheme == lightMode) return;
+    _darkTheme = lightMode;
+    darkThemePreference.setDarkTheme(lightMode);
     notifyListeners();
   }
 

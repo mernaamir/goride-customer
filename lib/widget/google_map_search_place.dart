@@ -1,20 +1,20 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer';
 import 'package:customer/constant/constant.dart';
 import 'package:customer/constant/show_toast_dialog.dart';
 import 'package:customer/model/place_picker_model.dart';
+import 'package:customer/services/debounced_latest_search.dart';
+import 'package:customer/services/google_maps_web_service.dart';
 import 'package:customer/services/location_resolver.dart';
 import 'package:customer/themes/app_colors.dart';
 import 'package:customer/utils/DarkThemeProvider.dart';
 import 'package:customer/utils/address_formatter.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
-import 'package:uuid/uuid.dart';
-import 'package:http/http.dart' as http;
 
 class GoogleMapSearchPlacesApi extends StatefulWidget {
   const GoogleMapSearchPlacesApi({super.key});
@@ -37,12 +37,39 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
 
   final _searchController = TextEditingController();
   final _focusNode = FocusNode();
-  final _uuid = const Uuid();
   final Completer<GoogleMapController> _mapCompleter = Completer();
+  final PlacesAutocompleteSession _placesSession = PlacesAutocompleteSession();
 
-  String? _sessionToken;
-  Timer? _searchDebounce;
+  late final DebouncedLatestSearch<List<dynamic>> _search =
+      DebouncedLatestSearch<List<dynamic>>(
+    search: _fetchSuggestions,
+    onStarted: () {
+      if (mounted) setState(() => _isSearching = true);
+    },
+    onResult: (_, merged) {
+      if (!mounted) return;
+      setState(() {
+        _suggestions = merged;
+        _isSearching = false;
+      });
+    },
+    onCleared: () {
+      if (!mounted) return;
+      setState(() {
+        _suggestions = [];
+        _isSearching = false;
+      });
+    },
+  );
   Timer? _geocodeDebounce;
+
+  // Latest-request-wins for reverse geocoding: a result is applied only if no
+  // newer pin position was requested after it.
+  int _geocodeGeneration = 0;
+  bool _isSelectingPlace = false;
+  bool _ignoreTextChange = false;
+  String _lastSearchText = '';
+  LatLng? _skipIdleGeocodeAt;
 
   List<dynamic> _suggestions = [];
   bool _isSearching = false;
@@ -55,7 +82,6 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
   @override
   void initState() {
     super.initState();
-    _sessionToken = _uuid.v4();
     _searchController.addListener(_onSearchChanged);
     _focusNode.addListener(() {
       if (_focusNode.hasFocus) setState(() => _showSuggestions = true);
@@ -70,7 +96,7 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
+    _search.dispose();
     _geocodeDebounce?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
@@ -78,78 +104,66 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
     super.dispose();
   }
 
+  // The controller also notifies on cursor/selection changes (e.g. tapping
+  // the field); only an edited text may start a search.
   void _onSearchChanged() {
-    if (_searchDebounce?.isActive ?? false) _searchDebounce!.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
-      final text = _searchController.text.trim();
-      if (text.length >= 2) {
-        _fetchSuggestions(text);
-      } else {
-        setState(() => _suggestions = []);
-      }
-    });
+    if (_ignoreTextChange) return;
+    final text = _searchController.text;
+    if (text == _lastSearchText) return;
+    _lastSearchText = text;
+    _search.queryChanged(text);
+  }
+
+  void _setSearchTextSilently(String text) {
+    _ignoreTextChange = true;
+    try {
+      _searchController.text = text;
+      _lastSearchText = text;
+    } finally {
+      _ignoreTextChange = false;
+    }
   }
 
   // ── Dual-language parallel search (Arabic + French) ──────────────────────
   // Mauritania uses both Arabic and French for business names. Searching in
   // both languages in parallel and merging results maximises place coverage.
-  Future<void> _fetchSuggestions(String input) async {
-    setState(() => _isSearching = true);
-    try {
-      final results = await Future.wait([
-        _fetchFromLanguage(input, 'ar'),
-        _fetchFromLanguage(input, 'fr'),
-      ]);
+  Future<List<dynamic>> _fetchSuggestions(String input) async {
+    final results = await Future.wait([
+      _fetchFromLanguage(input, 'ar'),
+      _fetchFromLanguage(input, 'fr'),
+    ]);
 
-      // Merge Arabic + French results, deduplicating by place_id.
-      // Arabic results come first so their display name wins on duplicates.
-      final seen = <String>{};
-      final merged = <dynamic>[];
-      for (final list in results) {
-        for (final p in list) {
-          final id = (p['place_id'] ?? '').toString();
-          if (id.isNotEmpty && seen.add(id)) merged.add(p);
-        }
+    // Merge Arabic + French results, deduplicating by place_id.
+    // Arabic results come first so their display name wins on duplicates.
+    final seen = <String>{};
+    final merged = <dynamic>[];
+    for (final list in results) {
+      for (final p in list) {
+        final id = (p['place_id'] ?? '').toString();
+        if (id.isNotEmpty && seen.add(id)) merged.add(p);
       }
-
-      if (mounted) {
-        setState(() {
-          _suggestions = merged;
-          _isSearching = false;
-        });
-      }
-    } catch (e) {
-      log('Suggestion error: $e');
-      if (mounted) setState(() => _isSearching = false);
     }
+    return merged;
   }
 
   Future<List<dynamic>> _fetchFromLanguage(String input, String lang) async {
     try {
-      final url = StringBuffer(
-          'https://maps.googleapis.com/maps/api/place/autocomplete/json');
-      url.write('?input=${Uri.encodeComponent(input)}');
-      url.write('&key=${Constant.mapAPIKey}');
-      url.write('&sessiontoken=$_sessionToken');
-      url.write('&language=$lang');
       // Bias by GPS location if available, otherwise use Mauritania's center.
       // radius=1100000 covers the full country so all cities/streets are found.
-      final biasLat =
-          Constant.currentLocation?.latitude ?? _mauritaniaCenter.latitude;
-      final biasLng =
-          Constant.currentLocation?.longitude ?? _mauritaniaCenter.longitude;
-      url.write('&location=$biasLat,$biasLng');
-      url.write('&radius=1100000');
-      // Strict country restriction to Mauritania
-      if (Constant.regionCode.isNotEmpty && Constant.regionCode != 'all') {
-        url.write('&components=country:${Constant.regionCode}');
-      }
-      final res = await http.get(Uri.parse(url.toString()));
-      if (res.statusCode == 200) {
-        final data = json.decode(res.body);
-        if (data['status'] == 'OK' || data['status'] == 'ZERO_RESULTS') {
-          return data['predictions'] ?? [];
-        }
+      final data = await GoogleMapsWebService.instance.autocomplete(
+        input: input,
+        language: lang,
+        sessionToken: _placesSession.token,
+        biasLatitude:
+            Constant.currentLocation?.latitude ?? _mauritaniaCenter.latitude,
+        biasLongitude:
+            Constant.currentLocation?.longitude ?? _mauritaniaCenter.longitude,
+        radiusMeters: 1100000,
+        countryCode: Constant.regionCode,
+      );
+      if (data != null &&
+          (data['status'] == 'OK' || data['status'] == 'ZERO_RESULTS')) {
+        return (data['predictions'] as List?) ?? [];
       }
     } catch (e) {
       log('[$lang] fetch error: $e');
@@ -158,17 +172,27 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
   }
 
   Future<void> _selectSuggestion(dynamic prediction) async {
+    final placeId = (prediction['place_id'] ?? '').toString();
+    if (_isSelectingPlace || placeId.isEmpty) return;
+    _isSelectingPlace = true;
+    _search.cancel();
     FocusScope.of(context).unfocus();
     setState(() {
       _showSuggestions = false;
+      _isSearching = false;
       _isResolvingAddress = true;
     });
     try {
-      final url =
-          'https://maps.googleapis.com/maps/api/place/details/json?placeid=${prediction['place_id']}&key=${Constant.mapAPIKey}&language=ar&fields=name,geometry,formatted_address,address_components';
-      final res = await http.get(Uri.parse(url));
-      if (res.statusCode == 200) {
-        final body = json.decode(res.body);
+      // Same session token as the autocomplete requests: this call ends the
+      // session, so those requests are billed as part of it.
+      final body = await GoogleMapsWebService.instance.placeDetails(
+        placeId: placeId,
+        language: 'ar',
+        sessionToken: _placesSession.token,
+      );
+      _placesSession.complete();
+      if (!mounted) return;
+      if (body != null && body['status'] == 'OK') {
         final result = body['result'];
         final loc = result?['geometry']?['location'];
         if (loc?['lat'] != null && loc?['lng'] != null) {
@@ -201,18 +225,24 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
                   components: components,
                 );
 
+          // The details result already names this point; skip the reverse
+          // geocode the camera move below would otherwise trigger.
+          _skipIdleGeocodeAt = LatLng(lat, lng);
+          _geocodeDebounce?.cancel();
+          _geocodeGeneration++;
           setState(() {
             _pinLatLng = LatLng(lat, lng);
             _resolved = resolved;
-            _searchController.text = resolved.display;
+            _setSearchTextSilently(resolved.display);
             _suggestions = [];
           });
-          _sessionToken = _uuid.v4();
           await _animateTo(LatLng(lat, lng));
         }
       }
     } catch (e) {
       log('Place details error: $e');
+    } finally {
+      _isSelectingPlace = false;
     }
     if (mounted) setState(() => _isResolvingAddress = false);
   }
@@ -221,22 +251,34 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
   /// venue + street + neighbourhood pipeline the home screen uses for the
   /// rider's GPS pickup, so a picked point and a detected one read alike.
   Future<void> _reverseGeocode(LatLng latLng) async {
-    if (_geocodeDebounce?.isActive ?? false) _geocodeDebounce!.cancel();
-    _geocodeDebounce = Timer(const Duration(milliseconds: 400), () async {
-      if (!mounted) return;
+    final skipAt = _skipIdleGeocodeAt;
+    if (skipAt != null) {
+      _skipIdleGeocodeAt = null;
+      if (Geolocator.distanceBetween(skipAt.latitude, skipAt.longitude,
+              latLng.latitude, latLng.longitude) <
+          3) {
+        return;
+      }
+    }
+    _geocodeDebounce?.cancel();
+    final generation = ++_geocodeGeneration;
+    _geocodeDebounce = Timer(const Duration(milliseconds: 600), () async {
+      if (!mounted || generation != _geocodeGeneration) return;
       setState(() => _isResolvingAddress = true);
       try {
         final resolved =
             await LocationResolver.resolve(latLng.latitude, latLng.longitude);
-        if (!mounted) return;
+        if (!mounted || generation != _geocodeGeneration) return;
         setState(() => _resolved = resolved);
       } catch (e) {
         log('Reverse geocode error: $e');
-        if (!mounted) return;
+        if (!mounted || generation != _geocodeGeneration) return;
         setState(() => _resolved =
             ResolvedAddress.fromCoordinates(latLng.latitude, latLng.longitude));
       } finally {
-        if (mounted) setState(() => _isResolvingAddress = false);
+        if (mounted && generation == _geocodeGeneration) {
+          setState(() => _isResolvingAddress = false);
+        }
       }
     });
   }
@@ -255,9 +297,10 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
       return;
     }
     final target = LatLng(loc.latitude, loc.longitude);
+    _skipIdleGeocodeAt = null;
     setState(() => _pinLatLng = target);
     await _animateTo(target);
-    _reverseGeocode(target);
+    if (mounted) _reverseGeocode(target);
   }
 
   void _confirm() {
@@ -440,7 +483,10 @@ class GoogleMapSearchPlacesApiState extends State<GoogleMapSearchPlacesApi> {
                             color: Colors.grey, size: 20),
                         onPressed: () {
                           _searchController.clear();
-                          setState(() => _suggestions = []);
+                          setState(() {
+                            _suggestions = [];
+                            _isSearching = false;
+                          });
                         },
                       ),
                   ],

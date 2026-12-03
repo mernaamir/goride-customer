@@ -13,7 +13,11 @@ db.settings({
 
 async function updateGoogleMapsKey() {
   try {
-    const apiKey = 'AIzaSyBJz_8okT-QCNB7o4TAvJeFGFqTGcf6z2o';
+    const apiKey = (process.env.GORIDE_MAPS_SETTINGS_KEY || '').trim();
+    if (!apiKey) {
+      console.error('Set GORIDE_MAPS_SETTINGS_KEY to the key the apps should read from settings.');
+      process.exit(1);
+    }
     
     // Update settings/global document with Google Maps API Key
     await db.collection('settings').doc('global').set({

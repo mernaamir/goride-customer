@@ -1,0 +1,4 @@
+// Copy to MapsKeys.xcconfig (git-ignored) and set this app's Maps SDK for iOS
+// key, restricted in Google Cloud to the iOS bundle ID cloud.goride.customer.
+// Release builds fail while it is empty.
+GOOGLE_MAPS_API_KEY=
