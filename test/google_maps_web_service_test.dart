@@ -24,13 +24,13 @@ GoogleMapsWebService _service(
   _Recorder recorder, {
   String apiKey = _key,
   MapsProxySettings proxy = MapsProxySettings.disabled,
-  Future<String?> Function()? idToken,
+  Future<String?> Function(bool forceRefresh)? idToken,
 }) {
   return GoogleMapsWebService(
     client: recorder.client,
     apiKey: () => apiKey,
     proxySettings: () => proxy,
-    idToken: idToken ?? () async => 'firebase-id-token',
+    idToken: idToken ?? (_) async => 'firebase-id-token',
     timeout: const Duration(milliseconds: 200),
   );
 }
@@ -163,7 +163,7 @@ void main() {
     });
 
     Future<List<http.Request>> run(http.Response Function() proxyReply,
-        {Future<String?> Function()? idToken}) async {
+        {Future<String?> Function(bool forceRefresh)? idToken}) async {
       final recorder = _Recorder()
         ..respond = (request) => request.url.host == 'proxy.example.test'
             ? proxyReply()
@@ -174,13 +174,56 @@ void main() {
     }
 
     test('falls back to direct on proxy outage or auth failure', () async {
-      for (final code in [500, 502, 503, 504, 401, 403]) {
+      for (final code in [500, 502, 503, 504, 403]) {
         final requests = await run(() =>
             http.Response(jsonEncode({'status': 'X'}), code));
         expect(requests.map((r) => r.url.host).toList(),
             ['proxy.example.test', 'maps.googleapis.com'],
             reason: 'HTTP $code');
       }
+    });
+
+    test('401 retries once with a force-refreshed ID token', () async {
+      final refreshes = <bool>[];
+      final recorder = _Recorder()
+        ..respond = (request) =>
+            request.headers['Authorization'] == 'Bearer fresh-token'
+                ? http.Response(jsonEncode({'status': 'OK'}), 200)
+                : http.Response(jsonEncode({'status': 'UNAUTHENTICATED'}), 401);
+      final body = await _service(recorder, proxy: _proxy,
+          idToken: (force) async {
+        refreshes.add(force);
+        return force ? 'fresh-token' : 'stale-token';
+      }).reverseGeocode(latitude: 18, longitude: -15, language: 'ar');
+
+      expect(body?['status'], 'OK');
+      expect(refreshes, [false, true]);
+      expect(recorder.requests.map((r) => r.url.host).toList(),
+          ['proxy.example.test', 'proxy.example.test']);
+      expect(recorder.requests.last.headers['Authorization'],
+          'Bearer fresh-token');
+    });
+
+    test('a second 401 falls back to direct without further retries',
+        () async {
+      final requests = await run(() => http.Response(
+          jsonEncode({'status': 'UNAUTHENTICATED'}), 401));
+      expect(requests.map((r) => r.url.host).toList(), [
+        'proxy.example.test',
+        'proxy.example.test',
+        'maps.googleapis.com'
+      ]);
+    });
+
+    test('a failed token refresh after 401 falls back to direct', () async {
+      final requests = await run(
+          () => http.Response(jsonEncode({'status': 'UNAUTHENTICATED'}), 401),
+          idToken: (force) async =>
+              force ? throw StateError('refresh failed') : 'stale-token');
+      expect(requests.map((r) => r.url.host).toList(),
+          ['proxy.example.test', 'maps.googleapis.com']);
+      expect(
+          MapsRequestDiagnostics.counts['geocode|proxy|NO_ID_TOKEN'], 1);
     });
 
     test('never retries rate-limited or invalid requests directly', () async {
@@ -196,7 +239,7 @@ void main() {
     test('falls back when signed out', () async {
       final requests = await run(
           () => http.Response(jsonEncode({'status': 'OK'}), 200),
-          idToken: () async => null);
+          idToken: (_) async => null);
       expect(requests.single.url.host, 'maps.googleapis.com');
     });
 
@@ -212,7 +255,7 @@ void main() {
         }),
         apiKey: () => _key,
         proxySettings: () => _proxy,
-        idToken: () async => 'token',
+        idToken: (_) async => 'token',
         timeout: const Duration(milliseconds: 50),
       );
       final body = await service.distanceMatrix(
@@ -220,6 +263,26 @@ void main() {
           destinationLatitude: 18.1, destinationLongitude: -15.1);
       expect(body?['status'], 'OK');
       expect(MapsRequestDiagnostics.counts['distance_matrix|proxy|TIMEOUT'], 1);
+    });
+  });
+
+  group('Remote Config off', () {
+    test('settings fall back to disabled when Remote Config is unavailable',
+        () {
+      final settings = MapsProxySettings.fromRemoteConfig();
+      expect(settings.enabled, isFalse);
+    });
+
+    test('a disabled proxy is never contacted', () async {
+      final recorder = _Recorder();
+      final service = _service(recorder,
+          idToken: (_) async => fail('ID token must not be requested'));
+      await service.reverseGeocode(latitude: 18, longitude: -15, language: 'ar');
+      await service.directionsOverviewPolyline(
+          originLatitude: 1, originLongitude: 2,
+          destinationLatitude: 3, destinationLongitude: 4);
+      expect(recorder.requests.map((r) => r.url.host).toSet(),
+          {'maps.googleapis.com'});
     });
   });
 

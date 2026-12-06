@@ -88,10 +88,12 @@ class MapsRequestDiagnostics {
 }
 
 class _ProxyOutcome {
-  const _ProxyOutcome(this.body, {this.fallBack = false});
+  const _ProxyOutcome(this.body,
+      {this.fallBack = false, this.unauthorized = false});
 
   final Map<String, dynamic>? body;
   final bool fallBack;
+  final bool unauthorized;
 }
 
 /// The single gateway for the Google Maps web services the app calls directly
@@ -108,7 +110,7 @@ class GoogleMapsWebService {
     http.Client? client,
     String Function()? apiKey,
     MapsProxySettings Function()? proxySettings,
-    Future<String?> Function()? idToken,
+    Future<String?> Function(bool forceRefresh)? idToken,
     this.timeout = const Duration(seconds: 8),
   })  : _client = client ?? http.Client(),
         _apiKey = apiKey ?? (() => Constant.mapAPIKey),
@@ -122,16 +124,16 @@ class GoogleMapsWebService {
   final http.Client _client;
   final String Function() _apiKey;
   final MapsProxySettings Function() _proxySettings;
-  final Future<String?> Function() _idToken;
+  final Future<String?> Function(bool forceRefresh) _idToken;
   final Duration timeout;
 
   /// Whether any transport can currently serve a request.
   bool get isAvailable =>
       _proxySettings().enabled || _apiKey().trim().isNotEmpty;
 
-  static Future<String?> _currentUserIdToken() async {
+  static Future<String?> _currentUserIdToken(bool forceRefresh) async {
     final user = FirebaseAuth.instance.currentUser;
-    return user == null ? null : await user.getIdToken();
+    return user == null ? null : await user.getIdToken(forceRefresh);
   }
 
   Future<Map<String, dynamic>?> autocomplete({
@@ -306,11 +308,22 @@ class GoogleMapsWebService {
     return _direct(operation, directPath, directQuery);
   }
 
+  /// A 401 for a token the SDK still treats as fresh (device clock behind the
+  /// server, revoked session) gets exactly one retry with a newly minted token.
   Future<_ProxyOutcome> _viaProxy(String operation, String baseUrl,
       String path, Map<String, Object> body) async {
+    final outcome = await _proxyAttempt(operation, baseUrl, path, body,
+        forceRefresh: false);
+    if (!outcome.unauthorized) return outcome;
+    return _proxyAttempt(operation, baseUrl, path, body, forceRefresh: true);
+  }
+
+  Future<_ProxyOutcome> _proxyAttempt(String operation, String baseUrl,
+      String path, Map<String, Object> body,
+      {required bool forceRefresh}) async {
     String? token;
     try {
-      token = await _idToken();
+      token = await _idToken(forceRefresh);
     } catch (_) {
       token = null;
     }
@@ -337,7 +350,8 @@ class GoogleMapsWebService {
           operation, 'proxy', '${decoded?['status'] ?? 'HTTP'}:$code');
       if (code == 200 && decoded != null) return _ProxyOutcome(decoded);
       final retryDirect = code == 401 || code == 403 || code >= 500;
-      return _ProxyOutcome(null, fallBack: retryDirect);
+      return _ProxyOutcome(null,
+          fallBack: retryDirect, unauthorized: code == 401);
     } on TimeoutException {
       MapsRequestDiagnostics.record(operation, 'proxy', 'TIMEOUT');
     } catch (_) {
